@@ -368,10 +368,24 @@ pub fn compute_occluders(
     elements: &[InteractElement],
     screen_size: Option<(f64, f64)>,
 ) -> Vec<Option<usize>> {
+    compute_occluders_where(elements, screen_size, |_| true)
+}
+
+/// Like [`compute_occluders`], but only elements accepted by `is_opaque` count as occluders.
+#[must_use]
+pub fn compute_occluders_where(
+    elements: &[InteractElement],
+    screen_size: Option<(f64, f64)>,
+    is_opaque: impl Fn(&InteractElement) -> bool,
+) -> Vec<Option<usize>> {
     let valid_screen = valid_screen_dimensions(screen_size);
     let metas: Vec<Option<OccluderMeta>> = elements
         .iter()
-        .map(|el| build_occluder_meta(el, valid_screen))
+        .map(|el| {
+            let mut meta = build_occluder_meta(el, valid_screen)?;
+            meta.can_occlude = meta.can_occlude && is_opaque(el);
+            Some(meta)
+        })
         .collect();
 
     let mut out = Vec::with_capacity(elements.len());

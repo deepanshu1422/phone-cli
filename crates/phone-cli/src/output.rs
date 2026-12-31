@@ -4,7 +4,9 @@ use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::{self, IsTerminal as _, Write as _};
 
-use lusor_drivers::interact::{compute_occluders, InteractElement, SnapshotScreen, StaleRefError};
+use lusor_drivers::interact::{
+    compute_occluders, compute_occluders_where, InteractElement, SnapshotScreen, StaleRefError,
+};
 use lusor_format::trim_js_whitespace;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -572,14 +574,51 @@ fn is_android_snapshot(screen: &SnapshotScreen) -> bool {
     })
 }
 
+/// iOS element type without the `XCUIElementType` prefix that `WebDriverAgent` reports.
+fn ios_element_type(class: &str) -> &str {
+    class.strip_prefix("XCUIElementType").unwrap_or(class)
+}
+
+fn is_ios_snapshot(screen: &SnapshotScreen) -> bool {
+    screen.elements.iter().any(|el| {
+        el.class.starts_with("XCUIElementType")
+            || matches!(el.class.as_str(), "Button" | "StaticText" | "SearchField")
+    })
+}
+
+/// iOS types that take the touch at their own position: bars, alerts, keyboard keys and controls.
+/// Containers such as `Other`, `Group` and `ScrollView`, and plain text and images, are left out
+/// because they often pass taps through.
+fn is_ios_opaque(el: &InteractElement) -> bool {
+    matches!(
+        ios_element_type(&el.class),
+        "Toolbar"
+            | "NavigationBar"
+            | "TabBar"
+            | "Alert"
+            | "Keyboard"
+            | "Key"
+            | "Button"
+            | "Link"
+            | "Switch"
+            | "Slider"
+            | "TextField"
+            | "SecureTextField"
+            | "SearchField"
+    )
+}
+
 fn snapshot_occluders(screen: &SnapshotScreen) -> Vec<Option<usize>> {
-    if !is_android_snapshot(screen) {
-        return Vec::new();
-    }
     let screen_size = screen
         .size
         .map(|s| (f64::from(s.width), f64::from(s.height)));
-    compute_occluders(&screen.elements, screen_size)
+    if is_android_snapshot(screen) {
+        compute_occluders(&screen.elements, screen_size)
+    } else if is_ios_snapshot(screen) {
+        compute_occluders_where(&screen.elements, screen_size, is_ios_opaque)
+    } else {
+        Vec::new()
+    }
 }
 
 fn resolve_occluder_ref(screen: &SnapshotScreen, occ_idx: usize) -> Cow<'_, str> {
@@ -1244,7 +1283,7 @@ mod tests {
     }
 
     #[test]
-    fn output_occluded_hints_leave_non_occluded_and_ios_snapshots_unchanged() {
+    fn output_occluded_hints_leave_non_occluded_android_snapshots_unchanged() {
         let android_clean = SnapshotScreen {
             seq: 2,
             size: Some(ScreenSize::new(1080, 2400)),
@@ -1280,39 +1319,94 @@ mod tests {
         for el in android_json["elements"].as_array().expect("elements") {
             assert!(el.get("occluded_by").is_none());
         }
+    }
 
-        let ios_screen = SnapshotScreen {
+    /// Frames from the App Store on an iPhone 14 Plus (iOS 27.2), Apps tab.
+    fn app_store_apps_tab() -> SnapshotScreen {
+        let b = |r: &str, frame: [i32; 4], text: &str, class: &str| {
+            make_el(r, frame, Some(text), None, None, class, false)
+        };
+        SnapshotScreen {
             seq: 3,
-            size: Some(ScreenSize::new(390, 844)),
-            app: Some("com.apple.Preferences".to_string()),
+            size: Some(ScreenSize::new(428, 926)),
+            app: Some("App Store".to_string()),
+            elements: vec![
+                b("e0", [20, 585, 388, 62], "JioHotstar", "Button"),
+                b("e1", [334, 585, 74, 62], "Open", "Button"),
+                b("e2", [20, 835, 388, 55], "AI Helpers", "Button"),
+                b("e3", [25, 847, 82, 54], "Today", "Button"),
+                b("e4", [173, 847, 82, 54], "Apps", "Button"),
+                b("e5", [321, 847, 82, 54], "Search", "Button"),
+            ],
+            formatted: None,
+        }
+    }
+
+    #[test]
+    fn output_occluded_hints_flag_ios_rows_under_the_tab_bar() {
+        let screen = app_store_apps_tab();
+        let compact = format_snapshot_compact(&screen, false);
+        assert!(
+            compact.contains("[e2] button \"AI Helpers\" [occluded by e4]"),
+            "unexpected compact output: {compact}"
+        );
+        assert_eq!(compact.matches("occluded by").count(), 1, "{compact}");
+        assert!(format_snapshot_markdown(&screen, false).contains("`[occluded by e4]`"));
+        let json_val = snapshot_to_json(&screen, false);
+        let elems = json_val["elements"].as_array().expect("elements");
+        assert_eq!(elems[2]["occluded_by"], "e4");
+        assert_eq!(
+            elems
+                .iter()
+                .filter(|e| e.get("occluded_by").is_some())
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn output_occluded_hints_flag_ios_bars_but_not_pass_through_layers() {
+        // Geometry from issue #50: a calendar event under the bottom toolbar.
+        let screen = |class: &str| SnapshotScreen {
+            seq: 4,
+            size: Some(ScreenSize::new(402, 874)),
+            app: Some("com.apple.mobilecal".to_string()),
             elements: vec![
                 make_el(
-                    "e0",
-                    [0, 700, 390, 60],
-                    Some("Chapters"),
+                    "e28",
+                    [71, 768, 328, 50],
+                    Some("Dentist"),
                     None,
                     None,
-                    "XCUIElementTypeButton",
-                    true,
+                    "Button",
+                    false,
                 ),
                 make_el(
-                    "e1",
-                    [20, 680, 350, 70],
-                    Some("Summarize"),
+                    "e34",
+                    [0, 788, 402, 86],
                     None,
                     None,
-                    "XCUIElementTypeButton",
-                    true,
+                    Some("bar"),
+                    class,
+                    false,
                 ),
             ],
             formatted: None,
         };
-
-        assert!(!format_snapshot_compact(&ios_screen, false).contains("occluded by"));
-        assert!(!format_snapshot_markdown(&ios_screen, false).contains("occluded by"));
-        let ios_json = snapshot_to_json(&ios_screen, false);
-        for el in ios_json["elements"].as_array().expect("elements") {
-            assert!(el.get("occluded_by").is_none());
+        for class in ["Toolbar", "XCUIElementTypeToolbar", "TabBar", "Key"] {
+            let out = format_snapshot_compact(&screen(class), false);
+            assert!(out.contains("[occluded by e34]"), "{class}: {out}");
+        }
+        for class in [
+            "Other",
+            "XCUIElementTypeOther",
+            "Group",
+            "ScrollView",
+            "StaticText",
+            "Image",
+        ] {
+            let out = format_snapshot_compact(&screen(class), false);
+            assert!(!out.contains("occluded by"), "{class}: {out}");
         }
     }
 }
