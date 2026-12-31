@@ -14,6 +14,7 @@ use lusor_drivers::interact::SnapshotScreen;
 use serde::{Deserialize, Serialize};
 
 use crate::cli::TargetPlatform;
+use crate::lease::is_pid_alive;
 use crate::output::CliError;
 
 const STALE_LOCK_GRACE: Duration = Duration::from_millis(200);
@@ -319,7 +320,7 @@ pub struct SessionLockGuard {
 impl SessionLockGuard {
     /// Acquires an exclusive lock file for `key` under `sessions_dir`.
     ///
-    /// Reclaims stale lock files left by dead processes on Linux after a brief grace period.
+    /// Reclaims stale lock files left by dead processes after a brief grace period.
     ///
     /// # Errors
     ///
@@ -411,7 +412,8 @@ impl Drop for SessionLockGuard {
     }
 }
 
-#[cfg(target_os = "linux")]
+/// Removes `lock_path` when the process that wrote it is dead, so a command killed mid-run
+/// (for example by an agent timeout) does not leave the session `busy` until it is deleted by hand.
 fn try_reclaim_stale_lock(lock_path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(lock_path) else {
         return false;
@@ -437,20 +439,14 @@ fn try_reclaim_stale_lock(lock_path: &Path) -> bool {
     let Ok(holder_pid) = pid_str.parse::<u32>() else {
         return false;
     };
-    if holder_pid == 0 || holder_pid == std::process::id() {
+    if holder_pid == 0 || is_pid_alive(holder_pid) {
         return false;
     }
-    let proc_root = Path::new("/proc");
-    if !proc_root.is_dir() || proc_root.join(holder_pid.to_string()).exists() {
+    // Another command may have reclaimed and retaken the lock during the liveness probe.
+    if fs::read_to_string(lock_path).ok().as_deref() != Some(raw.as_str()) {
         return false;
     }
     fs::remove_file(lock_path).is_ok()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn try_reclaim_stale_lock(_lock_path: &Path) -> bool {
-    let _ = STALE_LOCK_GRACE;
-    false
 }
 
 /// Loads an existing session from `<sessions_dir>/<key>.json`, returning `Ok(None)` if absent.

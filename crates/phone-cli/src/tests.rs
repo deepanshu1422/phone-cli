@@ -907,6 +907,30 @@ fn session_persistence_and_locking_work_atomically() {
     let _lock2 = SessionLockGuard::acquire(tmp.path(), &key).expect("relock");
 }
 
+#[cfg(unix)]
+#[test]
+fn session_lock_is_reclaimed_from_a_killed_command_but_not_a_live_one() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let key = default_session_key(false, Platform::Ios, "phone-1");
+    let lock_path = tmp.path().join(format!("{key}.lock"));
+
+    let mut holder = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .expect("spawn lock holder");
+    std::fs::write(&lock_path, format!("{}:0:1\n", holder.id())).expect("write lock");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    let busy = SessionLockGuard::acquire(tmp.path(), &key).expect_err("holder is alive");
+    assert_eq!(busy.code, "busy");
+
+    holder.kill().expect("kill holder");
+    holder.wait().expect("reap holder");
+    let lock = SessionLockGuard::acquire(tmp.path(), &key).expect("holder is dead");
+    drop(lock);
+    assert!(!lock_path.exists());
+}
+
 #[test]
 fn mcp_jsonrpc_handles_initialize_list_ping_notifications_and_tool_calls() {
     let defaults = GlobalOptions::default();
