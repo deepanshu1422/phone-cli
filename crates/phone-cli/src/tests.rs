@@ -22343,6 +22343,8 @@ fn cloud_default_session_persists_assigned_device_and_fences_continuations() {
                 thread::sleep(std::time::Duration::from_millis(5));
                 continue;
             };
+            // macOS sockets inherit O_NONBLOCK from the listener; Linux sockets do not.
+            let _ = stream.set_nonblocking(false);
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
@@ -24537,6 +24539,8 @@ fn cloud_open_resolves_device_platform_and_surfaces_400_hint() {
                 thread::sleep(std::time::Duration::from_millis(5));
                 continue;
             };
+            // macOS sockets inherit O_NONBLOCK from the listener; Linux sockets do not.
+            let _ = stream.set_nonblocking(false);
             let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
@@ -25658,6 +25662,8 @@ impl MockCloudServer {
                     thread::sleep(std::time::Duration::from_millis(5));
                     continue;
                 };
+                // macOS sockets inherit O_NONBLOCK from the listener; Linux sockets do not.
+                let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                 let mut raw = Vec::new();
                 let mut buf = [0u8; 4096];
